@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PinLocal — Status das localizações no Google Maps</title>
+<link rel="stylesheet" href="lib/leaflet/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="view-mapa">
+<header class="top">
+  <div><h1>PinLocal</h1><p class="sub">Status das solicitações de localização no Google Maps</p></div>
+  <div class="meta"><span class="badge-ro">Somente visualização</span><span id="upd"></span></div>
+</header>
+<section class="toolbar">
+  <span id="chips"></span>
+  <select id="empresa" aria-label="Empresa"><option value="">Todas as empresas</option></select>
+  <input id="q" type="search" placeholder="Buscar empreendimento, bairro…" aria-label="Buscar">
+</section>
+<nav class="tabs"><button id="tMapa" class="on">Mapa</button><button id="tLista">Lista</button></nav>
+<main class="layout"><aside id="lista"></aside><div id="map"></div></main>
+<script src="lib/leaflet/leaflet.js"></script>
+<script src="shared.js"></script>
+<script>
+let DATA = {pins: []}, map, camada, marcadores = new Map(), fStatus = '';
+const $ = id => document.getElementById(id);
+
+function filtrados(ignorarStatus){
+  const q = $('q').value.trim().toLowerCase(), emp = $('empresa').value;
+  return DATA.pins.filter(p =>
+    (ignorarStatus || !fStatus || p.status === fStatus) &&
+    (!emp || p.empresa === emp) &&
+    (!q || [p.nome, p.empresa, p.bairro, p.cidade, p.endereco, p.observacao].join(' ').toLowerCase().includes(q)));
+}
+function chips(){
+  const base = filtrados(true);
+  const mk = (val, label, cor, n) => `<button class="chip ${fStatus===val?'on':''}" data-s="${val}">${cor?`<span class="dot" style="background:${cor}"></span>`:''}${esc(label)} <b>${n}</b></button>`;
+  $('chips').innerHTML = mk('', 'Todos', '', base.length) +
+    Object.entries(STATUS).map(([k,s]) => mk(k, s.label, s.color, base.filter(p=>p.status===k).length)).join(' ');
+  $('chips').querySelectorAll('.chip').forEach(b => b.onclick = () => { fStatus = b.dataset.s; render(); });
+}
+function popup(p){
+  const s = statusDe(p);
+  const aprox = temCoord(p) && p.precisao && p.precisao !== 'endereco' && p.precisao !== 'manual'
+    ? `<div class="sm">📍 ${esc(PRECISAO[p.precisao])}</div>` : '';
+  return `<div class="pop"><b>${esc(p.nome)}</b><div class="sm">${esc(p.empresa)}</div>
+    <div class="sm">${esc(enderecoLinha(p))}</div>
+    <span class="pill" style="background:${s.color}">${esc(s.label)}</span>
+    <div class="sm">Atualizado: ${fmtData(p.atualizadoEm)}</div>
+    ${p.observacao?`<div class="obs">${esc(p.observacao)}</div>`:''}${aprox}
+    <div style="margin-top:6px"><a href="${linkGoogleMaps(p)}" target="_blank" rel="noopener">Abrir no Google Maps ↗</a></div></div>`;
+}
+function render(){
+  chips();
+  const lista = filtrados(false);
+  $('lista').innerHTML = lista.length ? lista.map(p => {
+    const s = statusDe(p);
+    return `<button class="item" data-id="${esc(p.id)}"><b>${esc(p.nome)}</b>
+      <div class="sm">${esc(p.empresa)} · ${esc([p.bairro,p.cidade].filter(Boolean).join(', '))}</div>
+      <span class="pill" style="background:${s.color}">${esc(s.label)}</span>${temCoord(p)?'':'<span class="tag">sem pin no mapa</span>'}
+      <span class="sm"> · atualizado ${fmtData(p.atualizadoEm)}</span>
+      ${p.observacao?`<div class="obs">${esc(p.observacao)}</div>`:''}</button>`;
+  }).join('') : '<div class="empty">Nenhum local encontrado com esses filtros.</div>';
+  $('lista').querySelectorAll('.item').forEach(b => b.onclick = () => abrir(b.dataset.id));
+
+  camada.clearLayers(); marcadores.clear();
+  const pts = [];
+  lista.filter(temCoord).forEach(p => {
+    const m = L.marker([p.lat, p.lng], {icon: iconePin(statusDe(p).color), title: p.nome}).bindPopup(popup(p));
+    m.addTo(camada); marcadores.set(p.id, m); pts.push([p.lat, p.lng]);
+  });
+  if(pts.length) map.fitBounds(pts, {padding:[40,40], maxZoom:15});
+}
+function abrir(id){
+  const p = DATA.pins.find(x => x.id === id), m = marcadores.get(id);
+  if(!m){ return; }
+  document.body.className = 'view-mapa'; $('tMapa').classList.add('on'); $('tLista').classList.remove('on');
+  map.invalidateSize();
+  map.setView([p.lat, p.lng], Math.max(map.getZoom(), 16)); m.openPopup();
+}
+function aba(v){
+  document.body.className = 'view-' + v;
+  $('tMapa').classList.toggle('on', v === 'mapa'); $('tLista').classList.toggle('on', v === 'lista');
+  if(v === 'mapa') setTimeout(() => map.invalidateSize(), 50);
+}
+$('tMapa').onclick = () => aba('mapa'); $('tLista').onclick = () => aba('lista');
+$('q').oninput = render; $('empresa').onchange = render;
+
+map = criarMapa('map'); camada = L.layerGroup().addTo(map);
+carregarPins().then(d => {
+  DATA = d;
+  $('upd').textContent = 'Última atualização: ' + fmtData(d.meta && d.meta.atualizadoEm, true);
+  [...new Set(d.pins.map(p => p.empresa).filter(Boolean))].sort().forEach(e => $('empresa').insertAdjacentHTML('beforeend', `<option>${esc(e)}</option>`));
+  render();
+}).catch(e => {
+  $('lista').innerHTML = '<div class="empty">Não foi possível carregar os dados (pins.json).<br>Se você abriu o arquivo direto do computador, publique o site ou abra por um servidor.<br><small>' + esc(e.message) + '</small></div>';
+});
+</script>
+</body>
+</html>

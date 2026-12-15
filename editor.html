@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PinLocal — Editor</title>
+<link rel="stylesheet" href="lib/leaflet/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div><h1>PinLocal · Editor</h1><p class="sub">As mudanças só ficam públicas depois que você baixar o pins.json e enviar para o site.</p></div>
+  <div class="meta"><span class="badge-ed">Modo editor</span><a href="index.html">Ver como visitante</a></div>
+</header>
+<section class="toolbar">
+  <button class="btn" id="bNovo">+ Novo pin</button>
+  <button class="btn" id="bBatch">Localizar todos sem pin</button>
+  <button class="btn" id="bImp">Importar pins.json</button>
+  <input type="file" id="fImp" accept=".json,application/json" hidden>
+  <button class="btn pri" id="bBaixar">⬇ Baixar pins.json</button>
+  <input id="q" type="search" placeholder="Filtrar lista…" aria-label="Filtrar">
+</section>
+<div class="msg" id="msg"></div>
+<div class="msg warn" id="rasc"></div>
+<main class="ed-layout">
+  <div class="ed-side">
+    <aside id="lista"></aside>
+    <div class="form" id="form"></div>
+  </div>
+  <div id="map"></div>
+</main>
+<script src="lib/leaflet/leaflet.js"></script>
+<script src="shared.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const DRAFT = 'pinlocal_editor_rascunho_v1';
+let data = {meta:{titulo:'PinLocal'}, pins:[]}, sel = null, map, camada, marcadores = new Map(), pickMode = false, parar = false, rodando = false;
+
+function msg(t, warn){ const m = $('msg'); m.textContent = t || ''; m.className = 'msg' + (warn?' warn':''); m.style.display = t ? 'block' : 'none'; }
+function salvarRascunho(){ try{ localStorage.setItem(DRAFT, JSON.stringify(data)); }catch(e){} }
+function pinSel(){ return data.pins.find(p => p.id === sel); }
+
+function renderLista(){
+  const q = $('q').value.trim().toLowerCase();
+  const l = data.pins.filter(p => !q || [p.nome,p.empresa,p.bairro,p.cidade].join(' ').toLowerCase().includes(q));
+  $('lista').innerHTML = l.length ? l.map(p => { const s = statusDe(p);
+    return `<button class="item ${p.id===sel?'sel':''}" data-id="${esc(p.id)}"><b>${esc(p.nome||'(sem nome)')}</b>
+      <div class="sm">${esc(p.empresa)} · ${esc(p.bairro)}</div>
+      <span class="pill" style="background:${s.color}">${esc(s.label)}</span>${temCoord(p)?'':'<span class="tag">sem pin</span>'}</button>`; }).join('')
+    : '<div class="empty">Nenhum pin.</div>';
+  $('lista').querySelectorAll('.item').forEach(b => b.onclick = () => selecionar(b.dataset.id, true));
+}
+function renderMarcadores(){
+  camada.clearLayers(); marcadores.clear();
+  data.pins.filter(temCoord).forEach(p => {
+    const ativo = p.id === sel;
+    const m = L.marker([p.lat, p.lng], {icon: iconePin(statusDe(p).color, ativo), draggable: ativo, title: p.nome, zIndexOffset: ativo ? 1000 : 0});
+    m.on('click', () => selecionar(p.id, false));
+    m.on('dragend', () => { const ll = m.getLatLng(); p.lat = +ll.lat.toFixed(6); p.lng = +ll.lng.toFixed(6); p.precisao = 'manual'; salvarRascunho(); renderForm(); renderLista(); });
+    m.addTo(camada); marcadores.set(p.id, m);
+  });
+}
+function opts(sel_){ return Object.entries(STATUS).map(([k,s]) => `<option value="${k}" ${k===sel_?'selected':''}>${esc(s.label)}</option>`).join(''); }
+function renderForm(){
+  const p = pinSel();
+  if(!p){ $('form').innerHTML = '<div class="empty">Selecione um pin na lista (ou no mapa) para editar.</div>'; return; }
+  const emps = [...new Set(data.pins.map(x => x.empresa).filter(Boolean))];
+  $('form').innerHTML = `<div class="f">
+    <label class="w2">Empreendimento<input data-f="nome" value="${esc(p.nome)}"></label>
+    <label>Empresa<input data-f="empresa" list="emps" value="${esc(p.empresa)}"></label>
+    <label>Status<select data-f="status">${opts(p.status)}</select></label>
+    <label class="w2">Observação (aparece para quem visita)<textarea data-f="observacao" rows="2">${esc(p.observacao)}</textarea></label>
+    <label class="w2">Endereço<input data-f="endereco" value="${esc(p.endereco)}"></label>
+    <label>Número<input data-f="numero" value="${esc(p.numero)}"></label>
+    <label>Bairro<input data-f="bairro" value="${esc(p.bairro)}"></label>
+    <label>Cidade<input data-f="cidade" value="${esc(p.cidade)}"></label>
+    <label>UF<input data-f="estado" value="${esc(p.estado)}" maxlength="2"></label>
+    <label>CEP<input data-f="cep" value="${esc(p.cep)}"></label>
+  </div>
+  <datalist id="emps">${emps.map(e => `<option value="${esc(e)}">`).join('')}</datalist>
+  <div class="sm" style="margin-top:8px">Pin: ${temCoord(p) ? `${p.lat}, ${p.lng} — ${esc(PRECISAO[p.precisao]||'')}` : 'ainda sem localização no mapa'}</div>
+  <div class="row">
+    <button class="btn pri" id="bBuscar">Buscar endereço no mapa</button>
+    <button class="btn" id="bPick">${pickMode ? 'Clique no mapa…' : 'Marcar clicando no mapa'}</button>
+    <button class="btn dan" id="bDel">Excluir</button>
+  </div>
+  <div class="sm" style="margin-top:6px">Dica: arraste o pin selecionado para ajustar a posição exata.</div>`;
+  $('form').querySelectorAll('[data-f]').forEach(el => el.oninput = () => {
+    const f = el.dataset.f; p[f] = el.value;
+    if(f === 'status' || f === 'observacao') p.atualizadoEm = new Date().toISOString();
+    salvarRascunho(); renderLista(); if(f === 'status') renderMarcadores();
+  });
+  $('bBuscar').onclick = buscarUm;
+  $('bPick').onclick = () => { pickMode = !pickMode; map.getContainer().style.cursor = pickMode ? 'crosshair' : ''; renderForm(); };
+  $('bDel').onclick = () => { if(confirm('Excluir "' + p.nome + '"?')){ data.pins = data.pins.filter(x => x.id !== p.id); sel = null; salvarRascunho(); tudo(); } };
+}
+function tudo(){ renderLista(); renderMarcadores(); renderForm(); }
+function selecionar(id, voar){
+  sel = id; pickMode = false; map.getContainer().style.cursor = ''; tudo();
+  const p = pinSel(); if(voar && p && temCoord(p)) map.setView([p.lat, p.lng], Math.max(map.getZoom(), 16));
+}
+function aplicarCoord(p, r){ p.lat = +r.lat.toFixed(6); p.lng = +r.lng.toFixed(6); p.precisao = r.precisao; salvarRascunho(); }
+
+async function buscarUm(){
+  const p = pinSel(); if(!p) return;
+  msg('Buscando "' + p.nome + '"…');
+  try{
+    const r = await geocodificar(p);
+    if(!r){ msg('Não encontrei esse endereço. Use "Marcar clicando no mapa".', true); return; }
+    aplicarCoord(p, r); tudo(); map.setView([p.lat, p.lng], 17);
+    msg('Pin posicionado (' + PRECISAO[r.precisao].toLowerCase() + '). Confira no mapa e arraste se precisar.');
+  }catch(e){ msg('Erro na busca: ' + e.message, true); }
+}
+async function localizarTodos(){
+  if(rodando){ parar = true; return; }
+  const alvo = data.pins.filter(p => !temCoord(p));
+  if(!alvo.length){ msg('Todos os pins já têm localização.'); return; }
+  rodando = true; parar = false; $('bBatch').textContent = 'Parar busca';
+  let ok = 0; const falhas = [];
+  for(let i = 0; i < alvo.length && !parar; i++){
+    msg(`Localizando ${i+1} de ${alvo.length}: ${alvo[i].nome}…`);
+    try{ const r = await geocodificar(alvo[i]); if(r){ aplicarCoord(alvo[i], r); ok++; renderMarcadores(); renderLista(); } else falhas.push(alvo[i].nome); }
+    catch(e){ falhas.push(alvo[i].nome); }
+  }
+  rodando = false; $('bBatch').textContent = 'Localizar todos sem pin'; tudo();
+  msg(`${parar?'Busca interrompida. ':''}${ok} localizado(s).` + (falhas.length ? ' Sem resultado: ' + falhas.join(', ') + ' — marque esses manualmente no mapa.' : ' Confira as posições no mapa antes de publicar.'), falhas.length > 0);
+  if(ok){ const pts = data.pins.filter(temCoord).map(p => [p.lat, p.lng]); map.fitBounds(pts, {padding:[40,40]}); }
+}
+function baixar(){
+  data.meta = data.meta || {}; data.meta.atualizadoEm = new Date().toISOString(); salvarRascunho();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], {type:'application/json'}));
+  a.download = 'pins.json'; document.body.appendChild(a); a.click(); a.remove();
+  msg('pins.json baixado. Agora envie esse arquivo para o seu site (substituindo o antigo) — veja o LEIA-ME.');
+}
+function importar(file){
+  const fr = new FileReader();
+  fr.onload = () => { try{ const j = JSON.parse(fr.result); if(!Array.isArray(j.pins)) throw 0; data = j; sel = null; salvarRascunho(); tudo(); fitTudo(); msg('Arquivo importado.'); }
+    catch(e){ msg('Arquivo inválido.', true); } };
+  fr.readAsText(file);
+}
+function fitTudo(){ const pts = data.pins.filter(temCoord).map(p => [p.lat, p.lng]); if(pts.length) map.fitBounds(pts, {padding:[40,40], maxZoom:15}); }
+
+$('bNovo').onclick = () => { const p = {id:'p'+Date.now(), empresa:'', nome:'Novo empreendimento', endereco:'', numero:'', bairro:'', cidade:'Fortaleza', estado:'CE', cep:'', lat:null, lng:null, precisao:null, status:'a_solicitar', observacao:'', atualizadoEm:new Date().toISOString()};
+  data.pins.unshift(p); salvarRascunho(); selecionar(p.id, false); };
+$('bBatch').onclick = localizarTodos; $('bBaixar').onclick = baixar;
+$('bImp').onclick = () => $('fImp').click(); $('fImp').onchange = e => { if(e.target.files[0]) importar(e.target.files[0]); e.target.value = ''; };
+$('q').oninput = renderLista;
+
+map = criarMapa('map'); camada = L.layerGroup().addTo(map);
+map.on('click', e => { const p = pinSel(); if(!pickMode || !p) return;
+  p.lat = +e.latlng.lat.toFixed(6); p.lng = +e.latlng.lng.toFixed(6); p.precisao = 'manual';
+  pickMode = false; map.getContainer().style.cursor = ''; salvarRascunho(); tudo(); });
+
+(async function init(){
+  let rascunho = null; try{ rascunho = JSON.parse(localStorage.getItem(DRAFT) || 'null'); }catch(e){}
+  if(rascunho && Array.isArray(rascunho.pins)){
+    data = rascunho;
+    $('rasc').style.display = 'block';
+    $('rasc').innerHTML = 'Você está vendo o seu <b>rascunho</b> deste navegador (pode ter mudanças ainda não publicadas). <button class="btn" id="bDesc">Descartar rascunho e carregar a versão publicada</button>';
+    $('bDesc').onclick = () => { if(confirm('Descartar as mudanças não baixadas deste navegador?')){ localStorage.removeItem(DRAFT); location.reload(); } };
+  } else {
+    try{ data = await carregarPins(); }
+    catch(e){ msg('Não consegui carregar o pins.json do site. Use "Importar pins.json" para abrir o arquivo manualmente.', true); }
+  }
+  tudo(); fitTudo();
+})();
+</script>
+</body>
+</html>
