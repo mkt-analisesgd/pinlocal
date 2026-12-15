@@ -28,11 +28,33 @@ function iconePin(cor, selecionado){
   return L.divIcon({className:'pin-wrap', html:`<span class="pin-dot${selecionado?' sel':''}" style="background:${cor}"></span>`,
     iconSize:[20,20], iconAnchor:[10,10], popupAnchor:[0,-10]});
 }
-function criarMapa(el){
-  const map = L.map(el).setView([-3.78, -38.5], 10);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+function temWebGL(){
+  try{ const c = document.createElement('canvas'); return !!(window.maplibregl && (c.getContext('webgl2') || c.getContext('webgl'))); }
+  catch(e){ return false; }
+}
+function tilesOSM(map){
+  return L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
   }).addTo(map);
+}
+function criarMapa(el){
+  const map = L.map(el, {maxZoom: 19}).setView([-3.78, -38.5], 10);
+  // Mapa principal: OpenFreeMap (gratuito, sem chave, sem limite). Se não houver WebGL ou o estilo falhar, usa OpenStreetMap.
+  let usouFallback = false;
+  const fallback = () => { if(usouFallback) return; usouFallback = true; try{ map.removeLayer(base); }catch(e){} tilesOSM(map); };
+  let base = null;
+  if(temWebGL() && L.maplibreGL){
+    try{
+      base = L.maplibreGL({style: 'https://tiles.openfreemap.org/styles/liberty'}).addTo(map);
+      map.attributionControl.addAttribution('<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> &copy; <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> Dados de <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>');
+      const gl = base.getMaplibreMap && base.getMaplibreMap();
+      if(gl){
+        gl.on('error', e => { if(e && e.error && /style|Failed to fetch|NetworkError/i.test(String(e.error.message || e.error))) fallback(); });
+        // se em 12s o estilo ainda não carregou, troca para o plano B
+        setTimeout(() => { if(!usouFallback && !gl.isStyleLoaded()) fallback(); }, 12000);
+      }
+    }catch(e){ fallback(); }
+  } else { tilesOSM(map); usouFallback = true; }
   return map;
 }
 async function carregarPins(){

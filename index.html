@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PinLocal — Status das localizações no Google Maps</title>
 <link rel="stylesheet" href="lib/leaflet/leaflet.css">
+<link rel="stylesheet" href="lib/maplibre/maplibre-gl.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body class="view-mapa">
@@ -20,6 +21,8 @@
 <nav class="tabs"><button id="tMapa" class="on">Mapa</button><button id="tLista">Lista</button></nav>
 <main class="layout"><aside id="lista"></aside><div id="map"></div></main>
 <script src="lib/leaflet/leaflet.js"></script>
+<script src="lib/maplibre/maplibre-gl.js"></script>
+<script src="lib/maplibre/leaflet-maplibre-gl.js"></script>
 <script src="shared.js"></script>
 <script>
 let DATA = {pins: []}, map, camada, marcadores = new Map(), fStatus = '';
